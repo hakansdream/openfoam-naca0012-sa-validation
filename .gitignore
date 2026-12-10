@@ -1,0 +1,15 @@
+# NASA grids are downloaded and converted by ./Allmesh
+grids/
+mesh/
+
+# Solver output: keep case setup (0/, system/, constant/ without the mesh)
+# and postProcessing/forceCoeffs histories; drop fields, meshes and logs
+runs/*/*/[1-9]*/
+runs/*/*/processor*/
+runs/*/*/constant/polyMesh/
+runs/*/*/log.*
+runs/*/*/RESTART_DONE
+
+# Machine-specific monitor output
+temp.log
+__pycache__/

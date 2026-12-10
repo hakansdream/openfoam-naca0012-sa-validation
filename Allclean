@@ -1,0 +1,8 @@
+#!/bin/bash
+# Remove run results. Keeps meshes and downloaded grids.
+#   ./Allclean          # removes runs/ and results/
+#   ./Allclean --all    # also removes mesh/ and grids/
+cd "$(dirname "$0")" || exit 1
+rm -rf runs results Allrun.log
+[ "$1" = "--all" ] && rm -rf mesh grids
+echo "cleaned"

@@ -1,0 +1,34 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+  NACA 0012, Re = 6e6, chord = 1 m, |U| = 1 m/s
+  1.000000000000 0.000000000000 are replaced by Allrun: (cos(alpha), sin(alpha), 0)
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       volVectorField;
+    object      U;
+}
+
+dimensions      [0 1 -1 0 0 0 0];
+
+internalField   uniform (1.000000000000 0.000000000000 0);
+
+boundaryField
+{
+    farfield
+    {
+        type            freestreamVelocity;
+        freestreamValue $internalField;
+    }
+
+    wall
+    {
+        type            noSlip;
+    }
+
+    frontAndBack
+    {
+        type            empty;
+    }
+}

@@ -1,0 +1,36 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+  Spalart-Allmaras working variable.
+  Freestream nuTilda = 3*nu  (NASA TMR recommendation)
+  nu = 1/6e6 = 1.6666667e-07  ->  nuTilda_inf = 5.0e-07
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       volScalarField;
+    object      nuTilda;
+}
+
+dimensions      [0 2 -1 0 0 0 0];
+
+internalField   uniform 5.0e-07;
+
+boundaryField
+{
+    farfield
+    {
+        type            freestream;
+        freestreamValue $internalField;
+    }
+
+    wall
+    {
+        type            fixedValue;
+        value           uniform 0;
+    }
+
+    frontAndBack
+    {
+        type            empty;
+    }
+}

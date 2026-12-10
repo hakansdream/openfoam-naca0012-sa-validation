@@ -1,0 +1,89 @@
+#!/bin/bash
+# ---------------------------------------------------------------------------
+# Download the NASA TMR NACA 0012 grids and convert them to OpenFOAM.
+# Does not start the solver.
+#   ./Allmesh            # builds MAIN_GRID and CHECK_GRID from config.sh
+#   ./Allmesh 449-129    # builds only this grid
+# If the download fails, put the file (e.g. n0012_449-129.p2dfmt.gz) into
+# the grids/ folder by hand and run ./Allmesh again.
+# ---------------------------------------------------------------------------
+cd "$(dirname "$0")" || exit 1
+set -o pipefail
+source ./config.sh
+ROOT=$(pwd)
+mkdir -p grids mesh
+
+fetch() {   # fetch URL OUTFILE
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL --retry 2 -o "$2" "$1"
+    else
+        wget -q -O "$2" "$1"
+    fi
+}
+
+is_grid_file() {   # non-empty and not an HTML error page
+    [ -s "$1" ] && ! head -c 200 "$1" | grep -qi "<html\|<!doctype"
+}
+
+get_grid() {   # get_grid 449-129  -> prints path of the grid file
+    local g=$1 f
+    for f in "grids/n0012_$g.p2dfmt.gz" "grids/n0012_$g.p2dfmt"; do
+        is_grid_file "$f" && { echo "$f"; return 0; }
+    done
+    for ext in p2dfmt.gz p2dfmt; do
+        f="grids/n0012_$g.$ext"
+        echo "  downloading $GRID_BASE_URL/n0012_$g.$ext" >&2
+        if fetch "$GRID_BASE_URL/n0012_$g.$ext" "$f" && is_grid_file "$f"; then
+            echo "$f"; return 0
+        fi
+        rm -f "$f"
+    done
+    echo "  single-file download failed -> trying the NASA zip archive" >&2
+    if [ ! -s grids/naca0012-grids.zip ]; then
+        fetch "$GRID_ZIP_URL" grids/naca0012-grids.zip || rm -f grids/naca0012-grids.zip
+    fi
+    if [ -s grids/naca0012-grids.zip ] && command -v unzip >/dev/null 2>&1; then
+        mkdir -p grids/zip
+        unzip -o -q grids/naca0012-grids.zip -d grids/zip
+        f=$(find grids/zip -name "n0012_$g.p2dfmt*" | head -1)
+        if [ -n "$f" ]; then cp "$f" grids/; echo "grids/$(basename "$f")"; return 0; fi
+    fi
+    return 1
+}
+
+build_mesh() {   # build_mesh 449-129
+    local g=$1 d="mesh/$1" gf
+    echo "== Grid $g"
+    if [ -f "$d/MESH_READY" ]; then
+        echo "  already built -> skip (delete mesh/$g to rebuild)"; return 0
+    fi
+    gf=$(get_grid "$g") || { echo "  ERROR: could not get grid $g. Put n0012_$g.p2dfmt(.gz) in grids/ and retry."; return 1; }
+    echo "  grid file: $gf"
+
+    rm -rf "$d"; mkdir -p "$d/system" "$d/constant"
+    cat > "$d/system/controlDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object controlDict; }
+application foamRun; startFrom startTime; startTime 0; stopAt endTime;
+endTime 1; deltaT 1; writeControl timeStep; writeInterval 1;
+EOF
+    cp template/system/fvSchemes template/system/fvSolution "$d/system/"
+
+    python3 scripts/p2d_to_gmsh.py "$gf" "$d/mesh.msh" --span 1.0 | sed 's/^/  /' || return 1
+    (cd "$d" && gmshToFoam mesh.msh > log.gmshToFoam 2>&1) || { echo "  ERROR: gmshToFoam failed (see $d/log.gmshToFoam)"; return 1; }
+    python3 scripts/set_patch_types.py "$d" | sed 's/^/  /' || return 1
+    rm -f "$d/mesh.msh"
+    (cd "$d" && checkMesh > log.checkMesh 2>&1)
+    grep -E "^ *cells:|Max aspect ratio|Max skewness|non-orthogonality Max" "$d/log.checkMesh" | sed 's/^ */  checkMesh: /'
+    if python3 scripts/check_mesh_log.py "$d/log.checkMesh" | sed 's/^/  /'; then
+        touch "$d/MESH_READY"
+    else
+        echo "  ERROR: mesh not usable (see $d/log.checkMesh)"; return 1
+    fi
+}
+
+[ -n "$WM_PROJECT_DIR" ] || { echo "OpenFOAM not sourced: source /opt/openfoam11/etc/bashrc"; exit 1; }
+
+GRIDS="${*:-$MAIN_GRID $CHECK_GRID}"
+status=0
+for g in $GRIDS; do build_mesh "$g" || status=1; done
+exit $status

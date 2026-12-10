@@ -1,0 +1,36 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+  Turbulent viscosity (computed by the model).
+  Freestream: nut = nuTilda*fv1(chi=3) = 5.0e-07*0.0702 = 3.51e-08
+  Wall: Spalding wall function -> valid for y+ < 1 and for coarser grids.
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       volScalarField;
+    object      nut;
+}
+
+dimensions      [0 2 -1 0 0 0 0];
+
+internalField   uniform 3.51e-08;
+
+boundaryField
+{
+    farfield
+    {
+        type            calculated;
+        value           $internalField;
+    }
+
+    wall
+    {
+        type            nutUSpaldingWallFunction;
+        value           uniform 0;
+    }
+
+    frontAndBack
+    {
+        type            empty;
+    }
+}

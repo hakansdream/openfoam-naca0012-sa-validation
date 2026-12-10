@@ -1,0 +1,87 @@
+#!/bin/bash
+# ---------------------------------------------------------------------------
+# Pre-run check: finds anything that could stop the runs, BEFORE starting.
+# Safe to run any time: it does not start the solver.
+#   ./Allcheck
+# ---------------------------------------------------------------------------
+cd "$(dirname "$0")" || exit 1
+source ./config.sh
+
+ok=0; warn=0; fail=0
+pass() { echo "  [ OK ] $*"; ok=$((ok+1)); }
+wrn()  { echo "  [WARN] $*"; warn=$((warn+1)); }
+bad()  { echo "  [FAIL] $*"; fail=$((fail+1)); }
+
+echo "== OpenFOAM environment"
+if [ -z "$WM_PROJECT_DIR" ]; then
+    bad "OpenFOAM is not sourced. Run:  source /opt/openfoam11/etc/bashrc"
+else
+    pass "WM_PROJECT_DIR = $WM_PROJECT_DIR"
+    if [ "$WM_PROJECT_VERSION" = "11" ]; then
+        pass "OpenFOAM version = $WM_PROJECT_VERSION (Foundation)"
+    else
+        wrn "OpenFOAM version = $WM_PROJECT_VERSION (case is written for v11; dictionaries may differ)"
+    fi
+fi
+
+echo "== Required commands"
+for c in foamRun gmshToFoam checkMesh decomposePar reconstructPar mpirun python3; do
+    if command -v "$c" >/dev/null 2>&1; then pass "$c -> $(command -v $c)"; else bad "$c not found"; fi
+done
+if command -v foamRun >/dev/null 2>&1; then
+    if foamRun -help >/dev/null 2>&1; then pass "foamRun -help works"; else bad "foamRun -help failed"; fi
+fi
+if [ -n "$WM_PROJECT_DIR" ]; then
+    if ls "$FOAM_LIBBIN"/libincompressibleFluid.so >/dev/null 2>&1; then
+        pass "solver module '$FOAM_SOLVER' library found"
+    else
+        wrn "libincompressibleFluid.so not found in \$FOAM_LIBBIN (the smoke test in Allrun will confirm)"
+    fi
+    if ls "$FOAM_LIBBIN"/libforces.so >/dev/null 2>&1; then
+        pass "libforces.so found (force coefficients)"
+    else
+        wrn "libforces.so not found in \$FOAM_LIBBIN (the smoke test in Allrun will confirm)"
+    fi
+fi
+
+echo "== Download tools (only needed if grids are not downloaded yet)"
+if command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1; then
+    pass "curl or wget available"
+else
+    bad "neither curl nor wget found"
+fi
+if command -v unzip >/dev/null 2>&1; then pass "unzip available (fallback download)"; else wrn "unzip not found (only needed if the single-file download fails)"; fi
+
+echo "== Hardware"
+ncpu=$(nproc 2>/dev/null || echo 0)
+if [ "$ncpu" -ge "$NPROCS" ]; then pass "CPU cores: $ncpu (using $NPROCS)"; else bad "only $ncpu cores, config asks for $NPROCS"; fi
+free_gb=$(df -Pk . | awk 'NR==2 {printf "%d", $4/1048576}')
+if [ "$free_gb" -ge 3 ]; then pass "free disk: ${free_gb} GB"; else wrn "free disk only ${free_gb} GB (need ~3 GB)"; fi
+if command -v free >/dev/null 2>&1; then
+    mem_gb=$(free -g | awk '/^Mem:/ {print $7}')
+    if [ "${mem_gb:-0}" -ge 2 ]; then pass "available RAM: ${mem_gb} GB"; else wrn "available RAM: ${mem_gb} GB"; fi
+fi
+
+echo "== Meshes"
+for g in "$MAIN_GRID" "$CHECK_GRID"; do
+    if [ -f "mesh/$g/constant/polyMesh/owner" ]; then
+        if [ -f "mesh/$g/MESH_READY" ]; then
+            pass "mesh $g ready"
+        else
+            bad "mesh $g exists but failed the mesh check (see mesh/$g/log.checkMesh)"
+        fi
+    else
+        wrn "mesh $g not built yet -> Allrun will build it (or run ./Allmesh now)"
+    fi
+done
+
+echo "== Session safety"
+if [ -n "$SSH_CONNECTION" ] && [ -z "$TMUX" ] && [ -z "$STY" ]; then
+    wrn "you are on SSH without tmux/screen: start Allrun with nohup (see README) so it survives a disconnect"
+else
+    pass "session is safe for a long run"
+fi
+
+echo
+echo "Summary: $ok OK, $warn warnings, $fail failures"
+[ "$fail" -eq 0 ] || { echo "Fix the failures before running."; exit 1; }

@@ -1,0 +1,70 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+  OpenFOAM Foundation v11 : foamRun -solver incompressibleFluid
+  @...@ placeholders are replaced by Allrun for each angle of attack.
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    location    "system";
+    object      controlDict;
+}
+
+application     foamRun;
+
+solver          incompressibleFluid;
+
+startFrom       latestTime;
+
+startTime       0;
+
+stopAt          endTime;
+
+endTime         6000;     // max SIMPLE iterations (residualControl may stop earlier)
+
+deltaT          1;
+
+writeControl    timeStep;
+
+writeInterval   1000;
+
+purgeWrite      2;
+
+writeFormat     binary;
+
+writePrecision  10;
+
+writeCompression off;
+
+timeFormat      general;
+
+timePrecision   6;
+
+runTimeModifiable true;
+
+functions
+{
+    forceCoeffs
+    {
+        type            forceCoeffs;
+        libs            ("libforces.so");
+        writeControl    timeStep;
+        writeInterval   1;
+        log             false;
+
+        patches         (wall);
+        rho             rhoInf;
+        rhoInf          1;
+
+        // Coefficients are based on the freestream direction
+        liftDir         (-0.173648177667 0.984807753012 0);   // (-sin(alpha), cos(alpha), 0)
+        dragDir         (0.984807753012 0.173648177667 0);   // ( cos(alpha), sin(alpha), 0)
+        CofR            (0.25 0 0);      // quarter chord
+        pitchAxis       (0 0 1);
+
+        magUInf         1;
+        lRef            1;               // chord
+        Aref            1;               // chord * span (span = 1 m)
+    }
+}

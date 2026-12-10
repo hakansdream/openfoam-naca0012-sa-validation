@@ -1,0 +1,144 @@
+#!/bin/bash
+# ---------------------------------------------------------------------------
+# NACA 0012 angle-of-attack sweep (NASA TMR 2DN00), Spalart-Allmaras, v11.
+#
+#   Stage 0  pre-run check (Allcheck) + mesh build (Allmesh)
+#   Stage 1  smoke test: a few iterations on the coarse grid -> stops early
+#            if anything in the setup is wrong
+#   Stage 2  main sweep: MAIN_GRID at all ANGLES
+#   Stage 3  grid check: CHECK_GRID at CHECK_ANGLE
+#   Stage 4  summary table: results/summary.csv
+#
+# Restartable: finished runs are skipped. Settings are in config.sh.
+# Over SSH start it like this, so it survives a disconnect:
+#   nohup ./Allrun > Allrun.log 2>&1 &
+#   tail -f Allrun.log
+# ---------------------------------------------------------------------------
+cd "$(dirname "$0")" || exit 1
+set -o pipefail
+source ./config.sh
+ROOT=$(pwd)
+mkdir -p runs results
+
+stamp() { date "+%Y-%m-%d %H:%M:%S"; }
+say()   { echo "[$(stamp)] $*"; }
+
+setup_case() {   # setup_case GRID ALPHA DIR ENDTIME
+    local g=$1 a=$2 d=$3 n=$4
+    rm -rf "$d"; mkdir -p "$d"
+    cp -r template/0 template/constant template/system "$d/"
+    cp -r "mesh/$g/constant/polyMesh" "$d/constant/"
+    read -r UX UY LX LY DX DY < <(python3 -c "
+import math; a=math.radians(float('$a'))
+c,s=math.cos(a),math.sin(a)
+print('%.12f %.12f %.12f %.12f %.12f %.12f'%(c,s,-s,c,c,s))")
+    sed -i "s/@UX@/$UX/; s/@UY@/$UY/" "$d/0/U"
+    sed -i "s/@LX@/$LX/; s/@LY@/$LY/; s/@DX@/$DX/; s/@DY@/$DY/; s/@ENDTIME@/$n/" "$d/system/controlDict"
+    write_decomp "$d"
+    if grep -rq "@[A-Z]*@" "$d/0" "$d/system"; then
+        say "ERROR: unreplaced placeholder in $d"; return 1
+    fi
+}
+
+DECOMP_METHOD=scotch   # switched to 'simple' automatically if scotch is missing
+
+write_decomp() {   # write_decomp DIR
+    local n
+    case $NPROCS in 2) n="2 1 1";; 4) n="2 2 1";; 6) n="3 2 1";; 8) n="4 2 1";; *) n="$NPROCS 1 1";; esac
+    cat > "$1/system/decomposeParDict" <<EOF
+FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }
+numberOfSubdomains $NPROCS;
+method          $DECOMP_METHOD;
+simpleCoeffs    { n ($n); }
+EOF
+}
+
+run_serial() {   # run_serial DIR
+    (cd "$1" && foamRun -solver "$FOAM_SOLVER" > log.foamRun 2>&1)
+}
+
+run_parallel() {   # run_parallel DIR
+    (
+        cd "$1" || exit 1
+        decomposePar -force > log.decomposePar 2>&1 || { echo "decomposePar failed"; exit 1; }
+        mpirun -np "$NPROCS" foamRun -solver "$FOAM_SOLVER" -parallel > log.foamRun 2>&1 || exit 1
+        if reconstructPar -latestTime > log.reconstructPar 2>&1; then
+            rm -rf processor*
+        else
+            echo "reconstructPar failed (forces are still saved; processor folders kept)"
+        fi
+    )
+}
+
+finished() {   # finished DIR -> true if the solver ended normally
+    grep -q "^End" "$1/log.foamRun" 2>/dev/null && ! grep -q "FOAM FATAL" "$1/log.foamRun"
+}
+
+run_case() {   # run_case GRID ALPHA
+    local g=$1 a=$2 d="runs/$1/aoa_$2" t0 t1
+    if finished "$d"; then say "skip  grid $g  alpha $a  (already finished)"; return 0; fi
+    setup_case "$g" "$a" "$d" "$ENDTIME" || return 1
+    say "start grid $g  alpha $a  ($NPROCS cores)"
+    t0=$(date +%s)
+    run_parallel "$d"
+    t1=$(date +%s)
+    if finished "$d"; then
+        say "done  grid $g  alpha $a  in $(( (t1-t0)/60 )) min $(( (t1-t0)%60 )) s"
+    else
+        say "FAILED grid $g alpha $a  -> see $d/log.foamRun"
+        grep -m3 -A6 "FOAM FATAL" "$d/log.foamRun" | sed 's/^/        /'
+        return 1
+    fi
+}
+
+# --------------------------------------------------------------- stage 0
+say "Stage 0: build meshes (skipped if ready) and pre-run check"
+./Allmesh  || { say "STOP: mesh build failed"; exit 1; }
+./Allcheck || { say "STOP: pre-run check failed"; exit 1; }
+
+# --------------------------------------------------------------- stage 1
+say "Stage 1: smoke test ($SMOKE_ITERS iterations, grid $CHECK_GRID, alpha $CHECK_ANGLE)"
+SMOKE=runs/smoke_test
+setup_case "$CHECK_GRID" "$CHECK_ANGLE" "$SMOKE" "$SMOKE_ITERS" || exit 1
+run_serial "$SMOKE"
+if ! finished "$SMOKE"; then
+    say "STOP: smoke test (serial) failed. First error:"
+    grep -m1 -A12 "FOAM FATAL" "$SMOKE/log.foamRun" | sed 's/^/    /'
+    exit 1
+fi
+if ! ls "$SMOKE"/postProcessing/forceCoeffs/*/*.dat >/dev/null 2>&1; then
+    say "STOP: smoke test ran, but no force coefficient file was written"; exit 1
+fi
+say "  serial run OK (solver, BCs, schemes, force output)"
+
+# parallel part: decomposition + MPI
+if ! (cd "$SMOKE" && decomposePar -force > log.decomposePar 2>&1); then
+    if grep -qi scotch "$SMOKE/log.decomposePar"; then
+        say "  scotch not available -> using 'simple' decomposition"
+        DECOMP_METHOD=simple; write_decomp "$SMOKE"
+        (cd "$SMOKE" && decomposePar -force > log.decomposePar 2>&1) || { say "STOP: decomposePar failed (see $SMOKE/log.decomposePar)"; exit 1; }
+    else
+        say "STOP: decomposePar failed (see $SMOKE/log.decomposePar)"; exit 1
+    fi
+fi
+rm -rf "$SMOKE"/postProcessing
+(cd "$SMOKE" && mpirun -np "$NPROCS" foamRun -solver "$FOAM_SOLVER" -parallel > log.foamRun 2>&1)
+if ! finished "$SMOKE"; then
+    say "STOP: smoke test (parallel, $NPROCS cores) failed. First lines of the error:"
+    grep -m1 -A12 -i "FATAL\|error" "$SMOKE/log.foamRun" | sed 's/^/    /'
+    exit 1
+fi
+say "  parallel run OK ($NPROCS cores, method $DECOMP_METHOD)"
+rm -rf "$SMOKE"
+
+# --------------------------------------------------------------- stage 2+3
+say "Stage 2: main sweep, grid $MAIN_GRID, angles: $ANGLES"
+for a in $ANGLES; do run_case "$MAIN_GRID" "$a"; done
+
+say "Stage 3: grid check, grid $CHECK_GRID, alpha $CHECK_ANGLE"
+run_case "$CHECK_GRID" "$CHECK_ANGLE"
+
+# --------------------------------------------------------------- stage 4
+say "Stage 4: summary"
+python3 scripts/summarize.py runs results/summary.csv
+say "All done."
